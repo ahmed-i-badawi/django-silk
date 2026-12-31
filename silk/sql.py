@@ -135,7 +135,8 @@ def execute_wrapper(execute, sql, params, many, context):
             query_dict['request'] = request
         connection = context.get('connection') if isinstance(context, dict) else None
         if query_succeeded and not many and connection is not None and _can_explain_raw_query(sql_query):
-            query_dict['analysis'] = _explain_query(connection, sql, params)
+            with _skip_execute_wrapper():
+                query_dict['analysis'] = _explain_query(connection, sql, params)
         DataCollector().register_query(query_dict)
 
 

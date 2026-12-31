@@ -10,7 +10,7 @@ from silk.collector import DataCollector
 from silk.config import SilkyConfig
 from silk.middleware import SilkyMiddleware
 from silk.models import Request, SQLQuery
-from silk.sql import execute_sql, execute_wrapper
+from silk.sql import _explain_query, _sql_state, execute_sql, execute_wrapper
 
 from .util import delete_all_models
 
@@ -369,3 +369,40 @@ class TestManualSqlExecution(BaseTestCase):
         self.assertEqual(len(DataCollector().queries), 1)
         query = list(DataCollector().queries.values())[0]
         self.assertIsNone(query.get('analysis'))
+
+    def test_explain_query_under_skip_wrapper_no_recursion(self):
+        DataCollector().configure(request=Request.objects.create(path='/explain-no-recursion/'))
+        observed_depths = []
+
+        def spy_explain(conn, q, params):
+            observed_depths.append(getattr(_sql_state, 'depth', 0))
+            return _explain_query(conn, q, params)
+
+        with patch('silk.sql._explain_query', side_effect=spy_explain):
+            with connection.execute_wrapper(execute_wrapper):
+                with connection.cursor() as cursor:
+                    cursor.execute('SELECT 1')
+
+        self.assertEqual(observed_depths, [1])
+        self.assertEqual(len(DataCollector().queries), 1)
+        query = list(DataCollector().queries.values())[0]
+        self.assertEqual(query['query'], 'SELECT 1')
+        self.assertIsNotNone(query.get('analysis'))
+
+    def test_oversized_query_handles_sqlparse_error(self):
+        large_sql = 'SELECT ' + ', '.join(['1'] * 10005)
+        DataCollector().configure(request=Request.objects.create(path='/large-sql/'))
+        mock_execute = Mock(return_value=None)
+        execute_wrapper(
+            mock_execute,
+            large_sql,
+            (),
+            False,
+            {'connection': None},
+        )
+        self.assertEqual(len(DataCollector().queries), 1)
+
+        sql_query = SQLQuery(query=large_sql)
+        self.assertEqual(sql_query.formatted_query, large_sql)
+        self.assertEqual(sql_query.num_joins, 0)
+        self.assertEqual(sql_query.first_keywords, '')
